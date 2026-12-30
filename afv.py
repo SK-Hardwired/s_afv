@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
@@ -10,6 +11,22 @@ import tkinter.filedialog as tkFileDialog
 from PIL import Image
 import numpy as np
 import rawpy
+
+
+fig = None
+ax = None
+
+
+def find_exiftool():
+    return shutil.which('exiftool') or shutil.which('exiftool.exe') or 'exiftool.exe'
+
+
+def set_window_title(title):
+    # matplotlib >= 3.6: canvas.set_window_title() was moved to the figure manager
+    try:
+        fig.canvas.manager.set_window_title(title)
+    except AttributeError:
+        fig.canvas.set_window_title(title)
 
 
 def norm(val):
@@ -24,8 +41,8 @@ def norm(val):
 
 class draw (object) :
 
-     def handle_close(evt):
-          fig.close()
+     def handle_close(self, evt):
+          plt.close(fig)
 
      def ofile (self, event):
           global flist,F,pos,oldf
@@ -33,13 +50,13 @@ class draw (object) :
           if 'F' in globals ():
                oldf = F
 
-          F = tkFileDialog.askopenfilename(filetypes=[('JPG or RAW from Sony Camera', ('*.jpg','*.arw'))])
+          F = tkFileDialog.askopenfilename(filetypes=[('JPG or RAW from Sony Camera', ('*.jpg','*.jpeg','*.JPG','*.ARW','*.arw'))])
           if not F :
                if 'oldf' not in globals():
                     return
                F = oldf
                for file in os.listdir(os.path.dirname(F)):
-                    if file.endswith((".jpg",".JPG",'.arw','.ARW')):
+                    if os.path.splitext(file)[1].lower() in ('.jpg','.jpeg','.arw'):
                        flist.append(os.path.dirname(F)+'/'+file)
                flist.sort()
                pos = flist.index(F)
@@ -47,7 +64,7 @@ class draw (object) :
 
                return
           for file in os.listdir(os.path.dirname(F)):
-               if file.endswith((".jpg",".JPG",'.arw','.ARW')):
+               if os.path.splitext(file)[1].lower() in ('.jpg','.jpeg','.arw'):
 
                   flist.append(os.path.dirname(F)+'/'+file)
           flist.sort()
@@ -64,7 +81,10 @@ class draw (object) :
           extent = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
           wi =(extent.width*fig.dpi)
           fig.savefig(sname, dpi=(fig.dpi*(xpixels/wi)), bbox_inches=extent,pad_inches=0,transparent=True,frameon=False,format='jpg')
-          subprocess.call(['exiftool','-tagsFromFile',F,sname,'-overwrite_original_in_place'],shell=True)
+          try:
+               subprocess.call([find_exiftool(), '-tagsFromFile', F, sname, '-overwrite_original_in_place'])
+          except OSError as e:
+               print('exiftool call failed: ' + str(e))
 
 
      def prevf (self,event):
@@ -116,35 +136,40 @@ class draw (object) :
           plt.sca(ax)
           plt.cla()
           ax.axis('off')
-          fig.canvas.set_window_title(os.path.basename(F))
-          if '.arw' in F.lower():
-               rw = open(F,'rb')
-               raw = rawpy.imread(rw)
-               im = raw.postprocess(use_camera_wb=True,user_flip=0)
-               rw.close()
-
-          if '.jpg' in F.lower():
-               f = Image.open(F)
-               im = np.array(f, dtype=np.uint8)
-               f.close()
+          set_window_title(os.path.basename(F))
+          ext = os.path.splitext(F)[1].lower()
+          if ext == '.arw':
+               with rawpy.imread(F) as raw:
+                    im = raw.postprocess(use_camera_wb=True,user_flip=0)
+          elif ext in ('.jpg', '.jpeg'):
+               with Image.open(F) as f:
+                    im = np.array(f, dtype=np.uint8)
+          else:
+               raise ValueError('Unsupported file type: ' + F)
           ypixels, xpixels, bands = im.shape
 
           # F is the path to your target image file.
-          exifdata = subprocess.check_output(['exiftool.exe','-a',F],shell=True,universal_newlines=True,stdin=subprocess.PIPE,stderr=subprocess.PIPE)
-          exifdata = exifdata.splitlines()
-          list(exifdata)
+          try:
+               exifproc = subprocess.run([find_exiftool(), '-a', F],
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         stdin=subprocess.DEVNULL)
+          except OSError:
+               raise RuntimeError('exiftool.exe not found. Download it from https://exiftool.org/ and put '
+                                  'exiftool.exe either in PATH or into the same folder as afv.py')
+          exifdata = exifproc.stdout.decode('utf-8', errors='replace').splitlines()
           exif = dict()
-
 
           for i,each in enumerate(exifdata):
             # tags and values are separated by a colon
+            if ':' not in each:
+                 continue
             tag,val = each.split(':',1) # '1' only allows one split
             exif[tag.strip()] = val.strip()
 
 
 #### IF RAW opened, crop image to proper aspect ratio and resolution according to EXIF (i.e. quick fix of Distortion correction data)
           if exif.get('Full Image Size'):
-               fimsize = re.findall('\d+', exif.get('Full Image Size'))
+               fimsize = re.findall(r'\d+', exif.get('Full Image Size'))
                if int(fimsize[1]) < ypixels or int(fimsize[0]) < xpixels :
                     #debug print ("Crop needed! EXIF Height = ",int(exif.get('Sony Image Height')),", ypixels = ",ypixels)
                     xdiff =  int(fimsize[0])
@@ -154,22 +179,23 @@ class draw (object) :
                     im =im[starty:starty+ydiff,startx:startx+xdiff]
                     ypixels, xpixels, bands = im.shape
 
-               r_size = 0.039*xpixels
+          # geometry constants are needed even if EXIF has no 'Full Image Size'
+          r_size = 0.039*xpixels
 
-               x_center = xpixels/2-r_size/2
-               y_center = ypixels/2-r_size/2
+          x_center = xpixels/2-r_size/2
+          y_center = ypixels/2-r_size/2
 
-               x_c = xpixels/2
-               y_c = ypixels/2
-               spacer = 0.047*xpixels
-               rad = 0.03*xpixels
+          x_c = xpixels/2
+          y_c = ypixels/2
+          spacer = 0.047*xpixels
+          rad = 0.03*xpixels
 
 #15-point AF
           if 'AF Type' in exif :
-               if exif.get('AF Type') in ('15-point'):
+               if exif.get('AF Type') == '15-point':
                     for key in sorted(exif.items()) :
                       if key[0].startswith('AF Status'):
-                           vl = re.findall('\d+',key[1])
+                           vl = re.findall(r'\d+',key[1])
                            if not vl:
                                 vl.append('32768')
                            if key[0] == 'AF Status Center Horizontal' :
@@ -351,14 +377,14 @@ class draw (object) :
                            if afp_used[i] == 'Upper-right' :
                                 ax.add_patch(patches.Rectangle((x_center+3.5*spacer,y_center-1.6*spacer),r_size,r_size,linewidth=2,edgecolor = 'r',facecolor='none',alpha =0.9))
 #19-point AF part
-               if exif.get('AF Type') in ('19-point'):
+               if exif.get('AF Type') == '19-point':
                     if exif.get ('Camera Model Name') in ('SLT-A99','SLT-A99V'):
                          r_size = 0.039*xpixels/1.5
                          spacer = 0.047*xpixels/1.5
                          rad = 0.03*xpixels/1.5
                     for key in sorted(exif.items()) :
                       if key[0].startswith('AF Status'):
-                           vl = re.findall('\d+',key[1])
+                           vl = re.findall(r'\d+',key[1])
                            if not vl:
                                 vl.append('32768')
                            if key[0] == 'AF Status Center Horizontal' :
@@ -1081,7 +1107,7 @@ class draw (object) :
                                    else:
                                         ax.add_patch(patches.Rectangle((i*(xpixels/11)-r_size/4,ypixels/9*j-r_size/4),r_size/2,r_size/2,linewidth=2,edgecolor = 'w',facecolor='none',alpha =0.3))
                               l = l+11
-                    elif exif.get('Camera Model Name') in ('ILCE-7RM2')  :
+                    elif exif.get('Camera Model Name') == 'ILCE-7RM2'  :
                          foc = exif.get ('Focal Plane AF Points Used')
                          foc = [int(s) for s in re.findall(r'\d+',foc)]
                          k=(-1)
@@ -1093,7 +1119,7 @@ class draw (object) :
                                    else:
                                         ax.add_patch(patches.Rectangle((i*(xpixels/(22*1.5))+xpixels/6-r_size/4,ypixels/(19*1.5)*j+ypixels/7),r_size/4,r_size/4,linewidth=2,edgecolor = 'w',facecolor='none',alpha =0.3))
 
-                    elif exif.get('Camera Model Name') in ('ILCE-7M2')  :
+                    elif exif.get('Camera Model Name') == 'ILCE-7M2'  :
                          foc = exif.get ('Focal Plane AF Points Used')
                          foc = [int(s) for s in re.findall(r'\d+',foc)]
                          k=(-1)
@@ -1109,13 +1135,17 @@ class draw (object) :
 
                     elif exif.get('Camera Model Name') in ('ILCE-6300','ILCE-6500','ILCA-99M2','ILCA-77M2','ILCE-9','DSC-RX10M4','DSC-RX100M5','ILCE-7RM3','ILCE-7M3','DSC-RX100M6','ILCE-6400','ILCE-6600','ILCE-6100','DSC-RX0', 'DSC-RX0M2', 'MODEL-NAME', 'DSC-RX100M7', 'ILCE-7RM4', 'ILCE-9M2','ZV-1','ZV-E10','ILCE-1') :
                          foc = exif.get ('Focal Plane AF Points Used')
-                         if int(foc) :
+                         try:
+                              foc_count = int(foc)
+                         except ValueError:
+                              foc_count = 0
+                         if foc_count:
 
                               r_size = exif.get('Focal Plane AF Point Area')
                               r_size = list(r_size.split())
 
 
-                              for i in range (1,int(foc)+1) :
+                              for i in range (1,foc_count+1) :
                                    afloc = exif.get ('Focal Plane AF Point Location '+str(i))
                                    afloc = list(afloc.split())
                                    afspot = patches.Rectangle((xpixels*int(afloc[0])/int(r_size[0])-xpixels*0.039/2/2,
@@ -1142,7 +1172,7 @@ class draw (object) :
             #print('Debug ' + focusp)
             focusp = list(focusp.split())
             focusp = list(map(float, focusp))
-            if exif.get('AF Area Mode') == 'Tracking' and exif.get('AF Tracking') == 'Lock On AF' and exif.get('Camera Model Name') in ('ILCE-6400','ILCE-6100','ILCE-6600','ILCE-9','ILCE-7RM4','ILCE-RX100M7', "ILCE-9M2",'ZV-1','ZV-E10','ILCE-1'):
+            if exif.get('AF Area Mode') == 'Tracking' and exif.get('AF Tracking') == 'Lock On AF' and exif.get('Camera Model Name') in ('ILCE-6400','ILCE-6100','ILCE-6600','ILCE-9','ILCE-7RM4','DSC-RX100M7', "ILCE-9M2",'ZV-1','ZV-E10','ILCE-1'):
                 ax.add_patch(patches.Rectangle((focusp[2]-0.02*xpixels,focusp[3]-0.02*xpixels),0.04*xpixels,0.04*xpixels, linewidth=1,edgecolor='lime',facecolor='none'))
                 ax.add_patch(patches.Rectangle((focusp[2]-0.025*xpixels,focusp[3]-0.025*xpixels),0.05*xpixels,0.05*xpixels, linewidth=1,edgecolor='lime',facecolor='none', linestyle='--'))
             elif exif.get('AF Tracking') == 'Face tracking':
@@ -1175,11 +1205,11 @@ class draw (object) :
 
                if exif.get('Camera Model Name') in ('ILCE-6300','ILCE-6500','ILCA-99M2','ILCA-77M2','ILCE-9','DSC-RX10M4','DSC-RX100M5','ILCE-7RM3','ILCE-7M3','DSC-RX100M6','ILCE-6400', 'ILCE-6100','ILCE-6600', 'DSC-RX0', 'DSC-RX0M2', 'MODEL-NAME', 'DSC-RX100M7', 'ILCE-7RM4', "ILCE-9M2",'ZV-1','ZV-E10','ILCE-1') :
 
-                    if exif.get('AF Area Mode') == 'Tracking' and exif.get('AF Tracking') == 'Lock On AF': #and exif.get('Camera Model Name') in ('ILCE-6400','ILCE-9','ILCE-7RM4','ILCE-RX100M7'):
+                    if exif.get('AF Area Mode') == 'Tracking' and exif.get('AF Tracking') == 'Lock On AF': #and exif.get('Camera Model Name') in ('ILCE-6400','ILCE-9','ILCE-7RM4','DSC-RX100M7'):
                         txt = ax.text(0.01*xpixels,0.01*ypixels,str(os.path.basename(F))+' ('+str(pos+1)+'/'+str(len(flist))+')\n'+'Model with Focal Plane AF Points detected ('+str(exif.get('Camera Model Name'))+'). Focus Mode: '+str(exif.get('Focus Mode'))+'\nFocal Plane AF points used = '+str(foc)+'\n'+'Real time object tracking used', color='y', weight='bold', fontsize='small', ha='left', va='top')
                         txt.set_path_effects([path_effects.Stroke(linewidth=2, foreground='black'), path_effects.Normal()])
 
-                    if exif.get('AF Area Mode') == 'Animal Eye Tracking': # and exif.get('AF Tracking') == 'Lock On AF' and exif.get('Camera Model Name') in ('ILCE-6400','ILCE-9','ILCE-7RM4','ILCE-RX100M7'):
+                    if exif.get('AF Area Mode') == 'Animal Eye Tracking': # and exif.get('AF Tracking') == 'Lock On AF' and exif.get('Camera Model Name') in ('ILCE-6400','ILCE-9','ILCE-7RM4','DSC-RX100M7'):
                         txt = ax.text(0.01*xpixels,0.01*ypixels,str(os.path.basename(F))+' ('+str(pos+1)+'/'+str(len(flist))+')\n'+'Model with Focal Plane AF Points detected ('+str(exif.get('Camera Model Name'))+'). Focus Mode: '+str(exif.get('Focus Mode'))+'\nFocal Plane AF points used = '+str(foc)+'\n'+'Animal Eye AF used', color='y', weight='bold', fontsize='small', ha='left', va='top')
                         txt.set_path_effects([path_effects.Stroke(linewidth=2, foreground='black'), path_effects.Normal()])
 
@@ -1216,40 +1246,44 @@ class draw (object) :
 
 
 
-# Create figure and axes
-callback = draw()
-fig = plt.figure()
+def main():
+    global fig, ax
+    # Create figure and axes
+    callback = draw()
+    fig = plt.figure()
 
-ax = plt.subplot()
+    ax = fig.add_subplot()
 
-fig.canvas.set_window_title('AF Visualizer')
-fig.subplots_adjust(left=0.02, bottom=0.08, right=0.98, top=0.98)
-ax.axis('off')
-ax.text (0.5,0.5,'Open file with OPEN... button', color='gray', weight='bold', fontsize='x-large', ha='center', va='center')
+    set_window_title('AF Visualizer')
+    fig.subplots_adjust(left=0.02, bottom=0.08, right=0.98, top=0.98)
+    ax.axis('off')
+    ax.text (0.5,0.5,'Open file with OPEN... button', color='gray', weight='bold', fontsize='x-large', ha='center', va='center')
 
-obutton = plt.axes([0.01, 0.01, 0.1, 0.05])
-pbutton = plt.axes([0.12, 0.01, 0.1, 0.05])
-nbutton = plt.axes([0.23, 0.01, 0.1, 0.05])
-sbutton = plt.axes([0.34, 0.01, 0.1, 0.05])
-zbutton = plt.axes([0.45, 0.01, 0.1, 0.05])
+    obutton = plt.axes([0.01, 0.01, 0.1, 0.05])
+    pbutton = plt.axes([0.12, 0.01, 0.1, 0.05])
+    nbutton = plt.axes([0.23, 0.01, 0.1, 0.05])
+    sbutton = plt.axes([0.34, 0.01, 0.1, 0.05])
+    zbutton = plt.axes([0.45, 0.01, 0.1, 0.05])
 
-fopen = Button(obutton, 'Open...')
-fopen.on_clicked(callback.ofile)
+    fopen = Button(obutton, 'Open...')
+    fopen.on_clicked(callback.ofile)
 
-prevp = Button(pbutton, 'Previous')
-prevp.on_clicked(callback.prevf)
+    prevp = Button(pbutton, 'Previous')
+    prevp.on_clicked(callback.prevf)
 
-nextp = Button(nbutton, 'Next')
-nextp.on_clicked(callback.nextf)
+    nextp = Button(nbutton, 'Next')
+    nextp.on_clicked(callback.nextf)
 
-save = Button(sbutton, 'Save')
-save.on_clicked(callback.save)
+    save = Button(sbutton, 'Save')
+    save.on_clicked(callback.save)
 
-zoom = Button(zbutton, '1:1/Fit')
-zoom.on_clicked(callback.zoom)
+    zoom = Button(zbutton, '1:1/Fit')
+    zoom.on_clicked(callback.zoom)
 
-fig.canvas.mpl_connect('close_event', callback.handle_close)
+    fig.canvas.mpl_connect('close_event', callback.handle_close)
+
+    plt.show()
 
 
-
-plt.show()
+if __name__ == '__main__':
+    main()

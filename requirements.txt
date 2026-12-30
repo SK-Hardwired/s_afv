@@ -1,0 +1,4 @@
+matplotlib>=3.8
+numpy>=1.26
+Pillow>=10
+rawpy>=0.25
