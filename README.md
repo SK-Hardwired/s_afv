@@ -9,8 +9,6 @@
 > The tool is still useful for legacy SLT/ILCA bodies (15/19-point dedicated PDAF sensors) that
 > the modern tools do not cover. Prepared for archival with Hermes Agent.
 
-# ATTENTION! Due to dependencies of Python 3.6 of some MSVC libraries and compatibility problems of built EXE's in different Windows versions, code reworked to Python 2.7. Please see the most recent versions at branch - https://github.com/SK-Hardwired/s_afv/tree/s-afv-python-27
-
 ![alt text](a7rm2_afv.jpeg "AFV tool displaying focus data on photo made with ILCE-7RM2")
 
 Visualizer of AF data from Sony cameras JPEG and ARW (RAW) EXIFs. This tool visualizes PDAF/CAF
